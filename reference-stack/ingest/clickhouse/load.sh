@@ -89,7 +89,9 @@ FORMAT Regexp" \
 # ---------------------------------------------------------------------------------------
 echo "==> loading access.log (combined) into nginx_access_combined"
 $CH --multiquery --query "
-CREATE TABLE IF NOT EXISTS nginx_training.nginx_access_combined
+DROP TABLE IF EXISTS nginx_training.nginx_access_combined;
+
+CREATE TABLE nginx_training.nginx_access_combined
 (
     timestamp       DateTime('UTC') CODEC(Delta(4), ZSTD(1)),
     remote_addr     String CODEC(ZSTD(1)),

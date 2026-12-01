@@ -85,7 +85,9 @@ PARTITION BY toDate(timestamp)
 -- status first so the "show me the errors" queries skip almost every granule; then the
 -- path, because grouping by endpoint is the other thing everyone does.
 ORDER BY (status, url_path, timestamp)
-TTL toDateTime(timestamp) + INTERVAL 90 DAY
+-- Production deployments typically add a retention TTL, e.g.:
+--   TTL toDateTime(timestamp) + INTERVAL 90 DAY
+-- Omitted here so the static reference corpus is not expired on background merges.
 SETTINGS index_granularity = 8192;
 
 -- A skip index for the free-text-ish lookups (a single client IP, a single request id),

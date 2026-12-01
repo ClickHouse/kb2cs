@@ -44,7 +44,7 @@ services:
       memlock: { soft: -1, hard: -1 }
       nofile: { soft: 65536, hard: 65536 }
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - esdata:/usr/share/elasticsearch/data
     healthcheck:
@@ -93,7 +93,7 @@ services:
       XPACK_REPORTING_ENCRYPTIONKEY: c6e83f027327d8461063f4ac58a6a1d0
       NODE_OPTIONS: --max-old-space-size=1024
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:5601/api/status | grep -q '\"level\":\"available\"'"]
       interval: 10s

@@ -25,9 +25,9 @@ say "initialising Fleet (this takes a minute on first run)"
 curl -sf -u "$AUTH" -X POST "$KIBANA/api/fleet/setup" -H "$H_XSRF" -H "$H_JSON" >/dev/null
 say "Fleet initialised"
 
-# Install the nginx package. Without a version Kibana resolves the latest compatible one.
-say "installing the nginx integration from the package registry"
-RESP="$(curl -s -u "$AUTH" -X POST "$KIBANA/api/fleet/epm/packages/nginx" \
+# Install the nginx package pinned to the documented 3.2.2 baseline.
+say "installing the nginx integration from the package registry (pinned to 3.2.2)"
+RESP="$(curl -s -u "$AUTH" -X POST "$KIBANA/api/fleet/epm/packages/nginx/3.2.2" \
   -H "$H_XSRF" -H "$H_JSON" -d '{"force":true}')"
 
 echo "$RESP" | grep -q '"items"' || {

@@ -63,7 +63,7 @@ WITH
     toUInt32(toIPv4(ip_range_start))                        AS s,
     toUInt32(toIPv4(ip_range_end))                          AS e,
     bitXor(s, e)                                            AS x,
-    toUInt8(if(x != 0, ceil(log2(x)), 0))                   AS unmatched,
+    toUInt8(if(x != 0, ceil(log2(x + 1)), 0))               AS unmatched,
     toUInt8(32 - unmatched)                                 AS suffix,
     toUInt32(bitAnd(s, bitNot(toUInt32(pow(2, unmatched)) - 1))) AS net
 SELECT
