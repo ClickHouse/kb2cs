@@ -115,7 +115,9 @@ box — the collector does no enrichment. `./geoip.sh` closes that gap:
 ./geoip.sh    # ~3 min: downloads DB-IP City Lite, builds an ip_trie dictionary, backfills
 ```
 
-It loads 3.65M IPv4 CIDR blocks into `geo.dbip_city`, exposes them as the `geo.dbip`
+It loads IPv4 CIDR blocks into `geo.dbip_city` (each DB-IP range is split into the exact,
+non-overlapping blocks that tile it; the count is printed when the load finishes;
+`test-geoip-cidr.py` checks the decomposition), exposes them as the `geo.dbip`
 dictionary, and adds four MATERIALIZED columns to `otel_logs`: `geo_country_code`,
 `geo_city`, `geo_latitude`, `geo_longitude`.
 

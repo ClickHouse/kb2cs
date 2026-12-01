@@ -33,11 +33,19 @@ DROP DICTIONARY IF EXISTS geo.dbip;
 -- ---------------------------------------------------------------------------------------
 -- 1. Load DB-IP City Lite.
 --
--- The CSV gives inclusive ranges, but ip_trie wants CIDRs, so collapse each range onto the
--- smallest covering block. Ranges that are not CIDR-aligned end up over-covering, which is
--- harmless: ip_trie resolves by LONGEST PREFIX, so a more specific block always wins. In
--- the sample below, 1.0.1.0-1.0.3.255 becomes 1.0.0.0/22 (CN) but 1.0.0.0/24 (AU) still
--- takes precedence for its own addresses.
+-- The CSV gives inclusive ranges, but ip_trie wants CIDRs, so each range is split into the
+-- EXACT, non-overlapping CIDR blocks that tile it -- the standard greedy decomposition: from
+-- the range's current start take the largest block that is both aligned there (its lowest
+-- set bit) and still fits before the end, then move on. A range needs at most 62 blocks.
+--
+-- Collapsing a range onto one covering block looks cheaper but is wrong: 1.0.1.0-1.0.2.255
+-- covers 1.0.0.0/22, and ip_trie's longest-prefix match then hands that block's country to
+-- every address in it that is not claimed by a MORE specific block -- including 1.0.3.x,
+-- which belongs to the neighbouring range. Exact blocks never overlap, so the match cannot
+-- pick the wrong range, and an address outside every range matches nothing.
+--
+-- The block sizes of a range are built by folding over 64 steps (range(64)); once the cursor
+-- passes the range end a step is a no-op. Start offsets are the running sum of the sizes.
 --
 -- IPv4 only. The file also carries IPv6 ranges, but collapsing those needs 128-bit
 -- arithmetic; ~4% of clients in this dataset are IPv6 and they simply get no geo. The
@@ -59,27 +67,48 @@ ENGINE = MergeTree
 ORDER BY cidr;
 
 INSERT INTO geo.dbip_city
-WITH
-    toUInt32(toIPv4(ip_range_start))                        AS s,
-    toUInt32(toIPv4(ip_range_end))                          AS e,
-    bitXor(s, e)                                            AS x,
-    toUInt8(if(x != 0, ceil(log2(x + 1)), 0))               AS unmatched,
-    toUInt8(32 - unmatched)                                 AS suffix,
-    toUInt32(bitAnd(s, bitNot(toUInt32(pow(2, unmatched)) - 1))) AS net
 SELECT
-    concat(IPv4NumToString(net), '/', toString(suffix)) AS cidr,
+    concat(IPv4NumToString(toUInt32(start + offset)), '/',
+           toString(32 - toUInt8(log2(size)))) AS cidr,
     country_code,
     state,
     city,
     latitude,
     longitude
-FROM url(
-    'https://download.db-ip.com/free/dbip-city-lite-2026-08.csv.gz',
-    'CSV',
-    'ip_range_start String, ip_range_end String, continent_code String,
-     country_code String, state String, city String, latitude Float64, longitude Float64'
+FROM
+(
+    SELECT
+        toUInt64(toUInt32(toIPv4(ip_range_start)))  AS start,
+        toUInt64(toUInt32(toIPv4(ip_range_end)))    AS last,
+        -- Sizes of the blocks that tile [start, last], in address order. `start + sum(taken)`
+        -- is the cursor; the block there is the smaller of its alignment (lowest set bit,
+        -- or 2^32 at address 0) and the largest power of two that fits in what is left.
+        arrayFold(
+            (taken, step) -> if(start + arraySum(taken) > last,
+                taken,
+                arrayPushBack(taken, least(
+                    if(start + arraySum(taken) = 0, toUInt64(4294967296),
+                       bitAnd(start + arraySum(taken), bitNot(start + arraySum(taken)) + 1)),
+                    bitShiftLeft(toUInt64(1),
+                                 toUInt8(floor(log2(last - (start + arraySum(taken)) + 1))))))),
+            range(64),
+            CAST([], 'Array(UInt64)')) AS sizes,
+        country_code,
+        state,
+        city,
+        latitude,
+        longitude
+    FROM url(
+        'https://download.db-ip.com/free/dbip-city-lite-2026-08.csv.gz',
+        'CSV',
+        'ip_range_start String, ip_range_end String, continent_code String,
+         country_code String, state String, city String, latitude Float64, longitude Float64'
+    )
+    WHERE position(ip_range_start, ':') = 0     -- IPv4 rows only
 )
-WHERE position(ip_range_start, ':') = 0     -- IPv4 rows only
+ARRAY JOIN
+    sizes AS size,
+    arrayMap((c, z) -> c - z, arrayCumSum(sizes), sizes) AS offset
 SETTINGS max_execution_time = 900;
 
 -- ---------------------------------------------------------------------------------------

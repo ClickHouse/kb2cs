@@ -322,13 +322,34 @@ def coerced(expr):
     return "toFloat64OrDefault(toString(%s))" % expr
 
 
-AGG = {"count": lambda e: "count()",
-       "count_distinct": lambda e: "uniqExact(%s)" % e,
-       "sum": lambda e: "sum(%s)" % e,
-       "avg": lambda e: "avg(%s)" % e,
-       "max": lambda e: "max(%s)" % e,
-       "min": lambda e: "min(%s)" % e,
-       "last_value": lambda e: "argMax(%s, Timestamp)" % e}
+AGG = {"count": lambda e, ts: "count()",
+       "count_distinct": lambda e, ts: "uniqExact(%s)" % e,
+       "sum": lambda e, ts: "sum(%s)" % e,
+       "avg": lambda e, ts: "avg(%s)" % e,
+       "max": lambda e, ts: "max(%s)" % e,
+       "min": lambda e, ts: "min(%s)" % e,
+       # Ranked by the SOURCE's own timestamp column, not a hardcoded `Timestamp`: a log
+       # source is free to name it anything, and the tile ranks on whatever it names.
+       "last_value": lambda e, ts: "argMax(%s, %s)" % (e, ts)}
+
+# Builder chart types that FORBID a tile-level `config.where` (the schema declares it
+# `{"not": {}}`); the filter belongs on each select item. See references/clickstack-tiles.md.
+# `heatmap`, `search` and `event_patterns` accept it, so they are deliberately absent.
+NO_TILE_WHERE = {"line", "stacked_bar", "table", "number", "pie", "bar"}
+
+
+def tile_where_error(cfg):
+    """Why this tile's `config.where` cannot be scored, or None when it is fine.
+
+    A forbidden tile-level `where` is never ANDed into the compiled query: the live tile does
+    not apply it, so compiling it in would score a query the tile does not run -- and would
+    hide the very failure (a stream predicate that is missing from the tile) the skill exists
+    to catch. Report it instead, identically for every compiler.
+    """
+    if cfg.get("displayType") in NO_TILE_WHERE and (cfg.get("where") or "").strip():
+        return ("tile-level where is not supported on %s tiles and is not applied; "
+                "move it into each select item's where" % cfg["displayType"])
+    return None
 
 _SOURCES = None
 
@@ -352,11 +373,14 @@ def builder_sql(cfg, item, group_expr=None):
     where = (item.get("where") or "").strip()
     if where and lang != "sql":
         raise ValueError("select-item where is %r, not sql; cannot compile faithfully" % lang)
+    bad = tile_where_error(cfg)
+    if bad:
+        raise ValueError(bad)
     tile_where = (cfg.get("where") or "").strip()
     if tile_where and (cfg.get("whereLanguage") or "lucene").lower() != "sql":
         raise ValueError("tile-level where is not sql; cannot compile faithfully")
 
-    agg = AGG[item["aggFn"]](item.get("valueExpression") or "")
+    agg = AGG[item["aggFn"]](item.get("valueExpression") or "", tscol)
     preds = ["%s >= toDateTime('%s')" % (tscol, CH_FROM),
              "%s <= toDateTime('%s')" % (tscol, CH_TO)]
     for w in (where, tile_where):
@@ -701,6 +725,10 @@ def run_builder(cfg, tile, exp):
         if item is None:
             _fail(tile, alias, "no select item with this alias")
             continue
+        bad = tile_where_error(cfg)
+        if bad:
+            _fail(tile, alias, "cannot score: " + bad)
+            continue
         args = {"sourceId": cfg["sourceId"], "startTime": START, "endTime": END,
                 "granularity": "5 minute", "select": [item]}
         if cfg.get("where"):
@@ -777,7 +805,10 @@ def run_builder_terms(cfg, tile, exp):
         where = (item.get("where") or "").strip()
         if where and lang != "sql":
             raise ValueError("select-item where is %r, not sql" % lang)
-        agg = AGG[item["aggFn"]](item.get("valueExpression") or "")
+        bad = tile_where_error(cfg)
+        if bad:
+            raise ValueError(bad)
+        agg = AGG[item["aggFn"]](item.get("valueExpression") or "", tscol)
         preds = ["%s >= toDateTime('%s')" % (tscol, CH_FROM),
                  "%s <= toDateTime('%s')" % (tscol, CH_TO)]
         if where:
@@ -860,7 +891,9 @@ def check_row_caps():
             if not sql:
                 continue
             m = re.search(r"LIMIT\s+(\d+)", sql, re.I)
-            if not m or " AS ts" not in sql:
+            # Same case-insensitivity as the LIMIT scan, and any whitespace (incl. newlines)
+            # between AS and the alias -- an aliased bucket column is what makes it a series.
+            if not m or not re.search(r"\bAS\s+`?ts`?\b", sql, re.I):
                 continue
             capped = ch(expand(sql))
             uncapped = ch(expand(re.sub(r"LIMIT\s+\d+", "LIMIT 100000000", sql, flags=re.I)))
